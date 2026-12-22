@@ -26,6 +26,7 @@ fn minimal_file_gets_the_defaults() {
     assert!(config.node.seeds.is_empty());
     assert_eq!(config.node.mesh_port, default_mesh_port());
     assert_eq!(config.node.boot_port, default_boot_port());
+    assert_eq!(config.node.wireguard, WireguardMode::Auto);
     assert_eq!(config.node.mesh_interface, default_mesh_interface());
     assert_eq!(config.node.boot_interface, default_boot_interface());
     assert_eq!(config.tuning, TuningConfig::default());
@@ -40,6 +41,7 @@ fn example_file_is_valid_and_shows_the_defaults() {
     assert_eq!(config.cluster, ClusterConfig::default());
     assert_eq!(config.node.mesh_port, default_mesh_port());
     assert_eq!(config.node.boot_port, default_boot_port());
+    assert_eq!(config.node.wireguard, WireguardMode::Auto);
     assert_eq!(config.node.mesh_interface, default_mesh_interface());
     assert_eq!(config.node.boot_interface, default_boot_interface());
 }
@@ -52,6 +54,7 @@ id = "node-2"
 public_ip = "192.0.2.2"
 seeds = ["192.0.2.1:7282", "192.0.2.3:9000"]
 mesh_port = 9001
+wireguard = "userspace"
 
 [tuning]
 gossip_interval = "250ms"
@@ -68,6 +71,7 @@ mesh_subnet = "192.168.0.0/24"
         ]
     );
     assert_eq!(config.node.mesh_port, 9001);
+    assert_eq!(config.node.wireguard, WireguardMode::Userspace);
     assert_eq!(config.tuning.gossip_interval, Duration::from_millis(250));
     assert_eq!(
         config.cluster.mesh_subnet,
@@ -147,6 +151,7 @@ fn invalid_values_are_errors() {
     let bad_node_lines = [
         "mesh_interface = \"a-name-that-is-too-long\"",
         "boot_interface = \"\"",
+        "wireguard = \"openvpn\"",
         "boot_interface = \"yaco-mesh\"",
     ];
     for line in bad_node_lines {

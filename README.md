@@ -18,6 +18,18 @@ AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN
 ```
 
+## WireGuard implementation
+
+By default the agent uses WireGuard in the kernel,
+and falls back to a userspace implementation (BoringTun) if the kernel has none.
+Set `node.wireguard` to `"kernel"` or `"userspace"` to choose one.
+Both speak the same protocol, so the nodes of a cluster can use different ones.
+
+Userspace WireGuard is slower. It also needs:
+
+- `/dev/net/tun`, readable and writable for the user of the agent,
+- a kernel with IPv6, even if the nodes only use IPv4.
+
 ## Starting a cluster
 
 Every node of a cluster has the same join token.
@@ -79,6 +91,8 @@ so it is ignored by default:
 ```sh
 cargo test -p yaco-agent --test netns_mesh -- --ignored
 ```
+
+Set `YACO_WIREGUARD=userspace` to run it with userspace WireGuard, without the kernel module.
 
 To run one node by hand without root,
 start a shell in a new user and network namespace:

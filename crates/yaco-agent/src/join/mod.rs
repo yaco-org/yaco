@@ -24,16 +24,17 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::post;
 use axum::{Json, Router};
+use defguard_wireguard_rs::InterfaceConfiguration;
 use defguard_wireguard_rs::key::Key;
 use defguard_wireguard_rs::net::IpAddrMask;
 use defguard_wireguard_rs::peer::Peer;
-use defguard_wireguard_rs::{InterfaceConfiguration, Kernel, WGApi, WireguardInterfaceApi};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
 use crate::config::{ClusterConfig, Config, ConfigFingerprint};
 use crate::keys::ClusterKeys;
 use crate::mesh::MeshPeer;
+use crate::wg::Interface;
 
 /// Addresses inside the bootstrap tunnel. They are not configurable.
 /// They are link-local, so they are never routed,
@@ -117,8 +118,8 @@ pub fn check_join(
 
 /// The bootstrap interface of this node.
 pub struct Bootstrap {
-    api: WGApi<Kernel>,
-    interface: String,
+    interface: Interface,
+    name: String,
     port: u16,
     mtu: u32,
 }
@@ -127,20 +128,17 @@ impl Bootstrap {
     /// Creates the bootstrap interface, or reuses a leftover one.
     /// Call `set_client` or `set_server` next.
     pub fn create(config: &Config) -> anyhow::Result<Bootstrap> {
-        let interface = config.node.boot_interface.clone();
-        let mut api = WGApi::<Kernel>::new(interface.clone())?;
-        api.create_interface()
-            .with_context(|| format!("cannot create interface {interface}"))?;
+        let name = config.node.boot_interface.clone();
         Ok(Bootstrap {
-            api,
-            interface,
+            interface: Interface::create(&name, config.node.wireguard)?,
+            name,
             port: config.node.boot_port,
             mtu: config.tuning.mtu,
         })
     }
 
     /// Client role: the only peer is the seed at `seed`.
-    pub fn set_client(&self, keys: &ClusterKeys, seed: SocketAddr) -> anyhow::Result<()> {
+    pub fn set_client(&mut self, keys: &ClusterKeys, seed: SocketAddr) -> anyhow::Result<()> {
         let mut server = Peer::new(keys.boot_server.public_key());
         server.endpoint = Some(seed);
         server.allowed_ips = vec![IpAddrMask::host(IpAddr::V4(BOOT_SERVER_IP))];
@@ -148,26 +146,24 @@ impl Bootstrap {
     }
 
     /// Server role: the only peer is any joining node.
-    pub fn set_server(&self, keys: &ClusterKeys) -> anyhow::Result<()> {
+    pub fn set_server(&mut self, keys: &ClusterKeys) -> anyhow::Result<()> {
         let mut client = Peer::new(keys.boot_client.public_key());
         client.allowed_ips = vec![IpAddrMask::host(IpAddr::V4(BOOT_CLIENT_IP))];
         self.configure(&keys.boot_server, BOOT_SERVER_IP, client)
     }
 
     /// Replaces the key, the address and the peers of the interface.
-    fn configure(&self, private_key: &Key, ip: Ipv4Addr, peer: Peer) -> anyhow::Result<()> {
-        self.api
-            .configure_interface(&InterfaceConfiguration {
-                name: self.interface.clone(),
-                prvkey: private_key.to_string(),
-                // The subnet prefix gives the kernel a route to the other end of the tunnel.
-                addresses: vec![IpAddrMask::new(IpAddr::V4(ip), BOOT_PREFIX_LEN)],
-                port: self.port,
-                peers: vec![peer],
-                mtu: Some(self.mtu),
-                fwmark: None,
-            })
-            .with_context(|| format!("cannot configure interface {}", self.interface))
+    fn configure(&mut self, private_key: &Key, ip: Ipv4Addr, peer: Peer) -> anyhow::Result<()> {
+        self.interface.configure(&InterfaceConfiguration {
+            name: self.name.clone(),
+            prvkey: private_key.to_string(),
+            // The subnet prefix gives the kernel a route to the other end of the tunnel.
+            addresses: vec![IpAddrMask::new(IpAddr::V4(ip), BOOT_PREFIX_LEN)],
+            port: self.port,
+            peers: vec![peer],
+            mtu: Some(self.mtu),
+            fwmark: None,
+        })
     }
 }
 
@@ -271,7 +267,7 @@ async fn handle_join(
 /// Proposes `mesh_subnet.mesh_ip(node.id, attempt)` and takes the next attempt on HTTP 409.
 /// Returns the accepted facts of this node and the join response.
 pub async fn join(
-    boot: &Bootstrap,
+    boot: &mut Bootstrap,
     keys: &ClusterKeys,
     config: &Config,
     public_key: &Key,

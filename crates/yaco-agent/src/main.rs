@@ -47,7 +47,7 @@ async fn main() -> anyhow::Result<()> {
     // A new key on every start. Storing it on disk is a later step.
     let private_key = Key::generate();
     let public_key = private_key.public_key();
-    let boot = Bootstrap::create(&config)?;
+    let mut boot = Bootstrap::create(&config)?;
     // Pending peers to `mesh::sync_peers`, and all peers of this node back to the join server.
     let (new_peers_tx, new_peers_rx) = mpsc::unbounded_channel();
     let (peers_tx, peers_rx) = watch::channel(Vec::new());
@@ -63,7 +63,7 @@ async fn main() -> anyhow::Result<()> {
             Vec::new(),
         )
     } else {
-        let (own_facts, response) = join::join(&boot, &keys, &config, &public_key).await?;
+        let (own_facts, response) = join::join(&mut boot, &keys, &config, &public_key).await?;
         // The gossip seed is the mesh address of the seed.
         (own_facts, response.members, vec![response.gossip_seed])
     };

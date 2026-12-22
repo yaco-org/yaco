@@ -1,6 +1,7 @@
 #!/bin/sh
 # Starts three agents, each in its own network namespace.
-# n2 and n3 join through n1 over the bootstrap tunnel.
+# n2 joins through n1 over the bootstrap tunnel, and n3 joins through n2,
+# so a node that joined must be a seed too.
 # Checks that:
 # - every node reaches every other node over the mesh,
 # - gossip listens on the mesh IP only,
@@ -14,10 +15,12 @@
 # where it has CAP_NET_ADMIN over the namespaces that it creates.
 #
 # Needs: unshare (util-linux), ip and ss (iproute2), ping, curl,
-# and the WireGuard kernel module (Linux 5.6 or later has it).
+# and the WireGuard kernel module (Linux 5.6 or later has it)
+# or /dev/net/tun for userspace WireGuard.
 #
 # Environment:
 #   YACO_AGENT      path to the yaco-agent binary (required)
+#   YACO_WIREGUARD  value of node.wireguard: auto, kernel or userspace (default: auto)
 #   YACO_LOG_DIR    directory for agent logs (default: a new temporary directory)
 
 set -eu
@@ -27,6 +30,7 @@ if [ "${YACO_IN_USERNS:-}" != 1 ]; then
 fi
 
 AGENT=${YACO_AGENT:?set YACO_AGENT to the yaco-agent binary}
+WIREGUARD=${YACO_WIREGUARD:-auto}
 LOG_DIR=${YACO_LOG_DIR:-$(mktemp -d)}
 NODES="1 2 3"
 TOKEN="netns-test-token-0123456789"
@@ -85,6 +89,7 @@ id = "n$1"
 public_ip = "10.99.0.$1"
 seeds = [$2]
 boot_port = $BOOT_PORT
+wireguard = "$WIREGUARD"
 mesh_interface = "$MESH_INTERFACE"
 
 [cluster]
@@ -92,16 +97,21 @@ $3
 EOF
 }
 
-# Start the agents. Node n1 starts the cluster, the others join through it.
-# The seed address is the public bootstrap endpoint of n1.
+# Runs the agent of node n$1 with the join token $2, in place of the current shell.
+run_agent() {
+  YACO_TOKEN=$2 exec ip netns exec "n$1" "$AGENT" --config "$LOG_DIR/n$1.toml" \
+    >"$LOG_DIR/n$1.log" 2>&1
+}
+
+# Start the agents. Node n1 starts the cluster, every other node joins through the one before it.
+# The seed address is the public bootstrap endpoint of that node.
 for n in $NODES; do
   seeds=""
   if [ "$n" != 1 ]; then
-    seeds="\"10.99.0.1:$BOOT_PORT\""
+    seeds="\"10.99.0.$((n - 1)):$BOOT_PORT\""
   fi
   write_config "$n" "$seeds" ""
-  YACO_TOKEN=$TOKEN ip netns exec "n$n" "$AGENT" --config "$LOG_DIR/n$n.toml" \
-    >"$LOG_DIR/n$n.log" 2>&1 &
+  run_agent "$n" "$TOKEN" &
   pids="$pids $!"
   last_pid=$!
 done
@@ -109,12 +119,10 @@ done
 # n4 has a wrong token, n5 has another [cluster] config.
 # They run in parallel and must give up.
 write_config 4 "\"10.99.0.1:$BOOT_PORT\"" ""
-YACO_TOKEN=$WRONG_TOKEN ip netns exec n4 "$AGENT" --config "$LOG_DIR/n4.toml" \
-  >"$LOG_DIR/n4.log" 2>&1 &
+run_agent 4 "$WRONG_TOKEN" &
 intruder_pid=$!
 write_config 5 "\"10.99.0.1:$BOOT_PORT\"" 'dead_node_grace_period = "2days"'
-YACO_TOKEN=$TOKEN ip netns exec n5 "$AGENT" --config "$LOG_DIR/n5.toml" \
-  >"$LOG_DIR/n5.log" 2>&1 &
+run_agent 5 "$TOKEN" &
 mismatch_pid=$!
 
 mesh_ip() {
@@ -136,7 +144,8 @@ wait_for_live_set() {
 }
 
 # Wait until every node reaches every other node.
-deadline=$(($(date +%s) + 30))
+# n3 cannot join before n2, so this can take several join rounds.
+deadline=$(($(date +%s) + 60))
 for from in $NODES; do
   for to in $NODES; do
     [ "$from" = "$to" ] && continue
