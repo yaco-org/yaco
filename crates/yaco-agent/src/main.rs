@@ -6,6 +6,7 @@ use anyhow::Context;
 use clap::Parser;
 use defguard_wireguard_rs::key::Key;
 use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{broadcast, mpsc, watch};
 use tracing_subscriber::EnvFilter;
 use yaco_agent::api::{self, ApiState};
@@ -47,7 +48,7 @@ async fn main() -> anyhow::Result<()> {
     // A new key on every start. Storing it on disk is a later step.
     let private_key = Key::generate();
     let public_key = private_key.public_key();
-    let boot = Bootstrap::create(&config)?;
+    let mut boot = Bootstrap::create(&config)?;
     // Pending peers to `mesh::sync_peers`, and all peers of this node back to the join server.
     let (new_peers_tx, new_peers_rx) = mpsc::unbounded_channel();
     let (peers_tx, peers_rx) = watch::channel(Vec::new());
@@ -63,7 +64,7 @@ async fn main() -> anyhow::Result<()> {
             Vec::new(),
         )
     } else {
-        let (own_facts, response) = join::join(&boot, &keys, &config, &public_key).await?;
+        let (own_facts, response) = join::join(&mut boot, &keys, &config, &public_key).await?;
         // The gossip seed is the mesh address of the seed.
         (own_facts, response.members, vec![response.gossip_seed])
     };
@@ -115,6 +116,10 @@ async fn main() -> anyhow::Result<()> {
         "agent started"
     );
 
+    // systemd and `docker stop` stop a service with SIGTERM, Ctrl-C sends SIGINT.
+    let mut sigterm = signal(SignalKind::terminate()).context("cannot listen for SIGTERM")?;
+    let mut sigint = signal(SignalKind::interrupt()).context("cannot listen for SIGINT")?;
+
     let result = tokio::select! {
         _ = async {
             tokio::join!(
@@ -134,7 +139,12 @@ async fn main() -> anyhow::Result<()> {
             tracing::error!("node API stopped: {result:?}");
             handle.shutdown().await
         }
-        _ = tokio::signal::ctrl_c() => {
+        _ = async {
+            tokio::select! {
+                _ = sigterm.recv() => {}
+                _ = sigint.recv() => {}
+            }
+        } => {
             tracing::info!("leaving the cluster");
             gossip::leave(handle, &config.tuning).await
         }

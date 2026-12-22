@@ -28,6 +28,7 @@ use sha2::{Digest, Sha256};
 
 use crate::join::{BOOT_CLIENT_IP, BOOT_SERVER_IP};
 use crate::mesh::MeshSubnet;
+use crate::wg::WireguardMode;
 
 /// Linux limits interface names to 15 bytes.
 const MAX_INTERFACE_NAME_LEN: usize = 15;
@@ -60,6 +61,9 @@ pub struct NodeConfig {
     /// UDP port of the bootstrap WireGuard interface.
     #[serde(default = "default_boot_port")]
     pub boot_port: u16,
+    /// WireGuard implementation of both interfaces.
+    #[serde(default)]
+    pub wireguard: WireguardMode,
     /// Name of the mesh WireGuard interface.
     #[serde(default = "default_mesh_interface")]
     pub mesh_interface: String,

@@ -1,0 +1,8 @@
+# Only the files that the agent build needs, so that other changes keep the build cache.
+*
+!Cargo.toml
+!Cargo.lock
+!crates
+!yaco.example.toml
+crates/yaco-lab/docker
+crates/yaco-lab/tests

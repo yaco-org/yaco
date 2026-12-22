@@ -1,0 +1,18 @@
+[package]
+name = "yaco-lab"
+description = "A YACO cluster in local Docker containers, to try out failures."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+rand.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+yaco-api.workspace = true
+
+[dev-dependencies]
+yaco-agent = { path = "../yaco-agent" }
