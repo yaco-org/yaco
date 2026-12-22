@@ -6,6 +6,7 @@ use anyhow::Context;
 use clap::Parser;
 use defguard_wireguard_rs::key::Key;
 use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::{broadcast, mpsc, watch};
 use tracing_subscriber::EnvFilter;
 use yaco_agent::api::{self, ApiState};
@@ -115,6 +116,10 @@ async fn main() -> anyhow::Result<()> {
         "agent started"
     );
 
+    // systemd and `docker stop` stop a service with SIGTERM, Ctrl-C sends SIGINT.
+    let mut sigterm = signal(SignalKind::terminate()).context("cannot listen for SIGTERM")?;
+    let mut sigint = signal(SignalKind::interrupt()).context("cannot listen for SIGINT")?;
+
     let result = tokio::select! {
         _ = async {
             tokio::join!(
@@ -134,7 +139,12 @@ async fn main() -> anyhow::Result<()> {
             tracing::error!("node API stopped: {result:?}");
             handle.shutdown().await
         }
-        _ = tokio::signal::ctrl_c() => {
+        _ = async {
+            tokio::select! {
+                _ = sigterm.recv() => {}
+                _ = sigint.recv() => {}
+            }
+        } => {
             tracing::info!("leaving the cluster");
             gossip::leave(handle, &config.tuning).await
         }

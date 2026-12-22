@@ -6,7 +6,7 @@
 # - gossip listens on the mesh IP only,
 # - a node cut off for a while comes back without a restart,
 # - the node API lists the nodes and streams events,
-# - a graceful leave removes the peer and shows the node as leaving in the API,
+# - a graceful leave (SIGTERM or SIGINT) removes the peer and shows the node as leaving in the API,
 # - a node with a wrong join token cannot join (n4),
 # - a node with another [cluster] config cannot join (n5).
 #
@@ -103,7 +103,7 @@ for n in $NODES; do
   YACO_TOKEN=$TOKEN ip netns exec "n$n" "$AGENT" --config "$LOG_DIR/n$n.toml" \
     >"$LOG_DIR/n$n.log" 2>&1 &
   pids="$pids $!"
-  last_pid=$!
+  eval "pid_n$n=$!"
 done
 
 # n4 has a wrong token, n5 has another [cluster] config.
@@ -211,9 +211,10 @@ fi
 echo "ok: n2 came back after the cut"
 
 # A graceful leave of n3 must remove its peer on n1 and n2.
-# "ip netns exec" keeps the PID, so $last_pid is the agent of n3.
-kill -INT "$last_pid"
-wait "$last_pid" || fail "n3 did not exit cleanly"
+# "ip netns exec" keeps the PID, so $pid_n3 is the agent of n3.
+# n3 gets SIGTERM, as from systemd or "docker stop". n2 gets SIGINT at the end.
+kill -TERM "$pid_n3"
+wait "$pid_n3" || fail "n3 did not exit cleanly after SIGTERM"
 for n in 1 2; do
   deadline=$(($(date +%s) + 10))
   until grep -q "removed mesh peer" "$LOG_DIR/n$n.log"; do
@@ -255,5 +256,12 @@ grep -q "cannot join through any seed" "$LOG_DIR/n5.log" || fail "n5 exited for 
 grep "refused join" "$LOG_DIR/n1.log" | grep "node_id=n5" | grep -q "config differs" ||
   fail "n1 did not refuse n5 because of the config"
 echo "ok: n5 with another [cluster] config cannot join"
+
+# Ctrl-C (SIGINT) must also be a graceful leave.
+kill -INT "$pid_n2"
+wait "$pid_n2" || fail "n2 did not exit cleanly after SIGINT"
+api_get n1 /v1/nodes | grep -q '"id":"n2","generation":[0-9]*,"liveness":"leaving"' ||
+  fail "the node API of n1 does not show n2 as leaving"
+echo "ok: n2 leaves on SIGINT too"
 
 echo "PASS"
