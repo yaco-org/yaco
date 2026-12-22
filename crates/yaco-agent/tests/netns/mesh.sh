@@ -1,12 +1,13 @@
 #!/bin/sh
 # Starts three agents, each in its own network namespace.
-# n2 and n3 join through n1 over the bootstrap tunnel.
+# n2 joins through n1 over the bootstrap tunnel, and n3 joins through n2,
+# so a node that joined must be a seed too.
 # Checks that:
 # - every node reaches every other node over the mesh,
 # - gossip listens on the mesh IP only,
 # - a node cut off for a while comes back without a restart,
 # - the node API lists the nodes and streams events,
-# - a graceful leave removes the peer and shows the node as leaving in the API,
+# - a graceful leave (SIGTERM or SIGINT) removes the peer and shows the node as leaving in the API,
 # - a node with a wrong join token cannot join (n4),
 # - a node with another [cluster] config cannot join (n5).
 #
@@ -14,10 +15,12 @@
 # where it has CAP_NET_ADMIN over the namespaces that it creates.
 #
 # Needs: unshare (util-linux), ip and ss (iproute2), ping, curl,
-# and the WireGuard kernel module (Linux 5.6 or later has it).
+# and the WireGuard kernel module (Linux 5.6 or later has it)
+# or /dev/net/tun for userspace WireGuard.
 #
 # Environment:
 #   YACO_AGENT      path to the yaco-agent binary (required)
+#   YACO_WIREGUARD  value of node.wireguard: auto, kernel or userspace (default: auto)
 #   YACO_LOG_DIR    directory for agent logs (default: a new temporary directory)
 
 set -eu
@@ -27,6 +30,7 @@ if [ "${YACO_IN_USERNS:-}" != 1 ]; then
 fi
 
 AGENT=${YACO_AGENT:?set YACO_AGENT to the yaco-agent binary}
+WIREGUARD=${YACO_WIREGUARD:-auto}
 LOG_DIR=${YACO_LOG_DIR:-$(mktemp -d)}
 NODES="1 2 3"
 TOKEN="netns-test-token-0123456789"
@@ -85,6 +89,7 @@ id = "n$1"
 public_ip = "10.99.0.$1"
 seeds = [$2]
 boot_port = $BOOT_PORT
+wireguard = "$WIREGUARD"
 mesh_interface = "$MESH_INTERFACE"
 
 [cluster]
@@ -92,29 +97,32 @@ $3
 EOF
 }
 
-# Start the agents. Node n1 starts the cluster, the others join through it.
-# The seed address is the public bootstrap endpoint of n1.
+# Runs the agent of node n$1 with the join token $2, in place of the current shell.
+run_agent() {
+  YACO_TOKEN=$2 exec ip netns exec "n$1" "$AGENT" --config "$LOG_DIR/n$1.toml" \
+    >"$LOG_DIR/n$1.log" 2>&1
+}
+
+# Start the agents. Node n1 starts the cluster, every other node joins through the one before it.
+# The seed address is the public bootstrap endpoint of that node.
 for n in $NODES; do
   seeds=""
   if [ "$n" != 1 ]; then
-    seeds="\"10.99.0.1:$BOOT_PORT\""
+    seeds="\"10.99.0.$((n - 1)):$BOOT_PORT\""
   fi
   write_config "$n" "$seeds" ""
-  YACO_TOKEN=$TOKEN ip netns exec "n$n" "$AGENT" --config "$LOG_DIR/n$n.toml" \
-    >"$LOG_DIR/n$n.log" 2>&1 &
+  run_agent "$n" "$TOKEN" &
   pids="$pids $!"
-  last_pid=$!
+  eval "pid_n$n=$!"
 done
 
 # n4 has a wrong token, n5 has another [cluster] config.
 # They run in parallel and must give up.
 write_config 4 "\"10.99.0.1:$BOOT_PORT\"" ""
-YACO_TOKEN=$WRONG_TOKEN ip netns exec n4 "$AGENT" --config "$LOG_DIR/n4.toml" \
-  >"$LOG_DIR/n4.log" 2>&1 &
+run_agent 4 "$WRONG_TOKEN" &
 intruder_pid=$!
 write_config 5 "\"10.99.0.1:$BOOT_PORT\"" 'dead_node_grace_period = "2days"'
-YACO_TOKEN=$TOKEN ip netns exec n5 "$AGENT" --config "$LOG_DIR/n5.toml" \
-  >"$LOG_DIR/n5.log" 2>&1 &
+run_agent 5 "$TOKEN" &
 mismatch_pid=$!
 
 mesh_ip() {
@@ -136,7 +144,8 @@ wait_for_live_set() {
 }
 
 # Wait until every node reaches every other node.
-deadline=$(($(date +%s) + 30))
+# n3 cannot join before n2, so this can take several join rounds.
+deadline=$(($(date +%s) + 60))
 for from in $NODES; do
   for to in $NODES; do
     [ "$from" = "$to" ] && continue
@@ -211,9 +220,10 @@ fi
 echo "ok: n2 came back after the cut"
 
 # A graceful leave of n3 must remove its peer on n1 and n2.
-# "ip netns exec" keeps the PID, so $last_pid is the agent of n3.
-kill -INT "$last_pid"
-wait "$last_pid" || fail "n3 did not exit cleanly"
+# "ip netns exec" keeps the PID, so $pid_n3 is the agent of n3.
+# n3 gets SIGTERM, as from systemd or "docker stop". n2 gets SIGINT at the end.
+kill -TERM "$pid_n3"
+wait "$pid_n3" || fail "n3 did not exit cleanly after SIGTERM"
 for n in 1 2; do
   deadline=$(($(date +%s) + 10))
   until grep -q "removed mesh peer" "$LOG_DIR/n$n.log"; do
@@ -255,5 +265,12 @@ grep -q "cannot join through any seed" "$LOG_DIR/n5.log" || fail "n5 exited for 
 grep "refused join" "$LOG_DIR/n1.log" | grep "node_id=n5" | grep -q "config differs" ||
   fail "n1 did not refuse n5 because of the config"
 echo "ok: n5 with another [cluster] config cannot join"
+
+# Ctrl-C (SIGINT) must also be a graceful leave.
+kill -INT "$pid_n2"
+wait "$pid_n2" || fail "n2 did not exit cleanly after SIGINT"
+api_get n1 /v1/nodes | grep -q '"id":"n2","generation":[0-9]*,"liveness":"leaving"' ||
+  fail "the node API of n1 does not show n2 as leaving"
+echo "ok: n2 leaves on SIGINT too"
 
 echo "PASS"

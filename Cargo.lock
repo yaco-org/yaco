@@ -2260,11 +2260,13 @@ dependencies = [
  "axum",
  "chitchat",
  "clap",
+ "defguard_boringtun",
  "defguard_wireguard_rs",
  "futures-util",
  "hkdf",
  "humantime-serde",
  "ipnet",
+ "libc",
  "rand",
  "reqwest",
  "serde",
@@ -2287,6 +2289,22 @@ dependencies = [
  "serde",
  "serde_json",
  "utoipa",
+]
+
+[[package]]
+name = "yaco-lab"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "axum",
+ "clap",
+ "futures-util",
+ "rand",
+ "serde",
+ "serde_json",
+ "tokio",
+ "yaco-agent",
+ "yaco-api",
 ]
 
 [[package]]

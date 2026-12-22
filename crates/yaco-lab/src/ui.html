@@ -1,0 +1,365 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>YACO lab</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: light-dark(#f4f5f3, #15181a);
+    --card: light-dark(#ffffff, #1e2225);
+    --line: light-dark(#d5d9d4, #353b3f);
+    --text: light-dark(#1c2321, #e6eae8);
+    --dim: light-dark(#5d6864, #98a39f);
+    --live: light-dark(#17795a, #4cc79b);
+    --dead: light-dark(#b8321f, #ff8570);
+    --warn: light-dark(#8f5a00, #f0b34c);
+    --pick: light-dark(#2456c7, #8fb1ff);
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+  header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 17px; margin: 0; }
+  h2 { font-size: 15px; margin: 0 0 8px; }
+  #summary { color: var(--dim); margin-right: auto; }
+  main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(300px, 2fr); gap: 16px; padding: 16px 20px; align-items: start; }
+  @media (max-width: 860px) { main { grid-template-columns: minmax(0, 1fr); } }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; min-width: 0; }
+  .side { display: grid; gap: 16px; min-width: 0; }
+  button { font: inherit; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 5px 12px; cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--pick); }
+  button:disabled { opacity: .45; cursor: default; }
+  :focus-visible { outline: 2px solid var(--pick); outline-offset: 2px; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; align-items: center; }
+  .dim { color: var(--dim); }
+  p { margin: 0; }
+  #error { background: var(--card); color: var(--dead); border: 1px solid var(--dead); border-radius: 8px; margin: 16px 20px 0; padding: 10px 14px; white-space: pre-wrap; display: flex; gap: 12px; justify-content: space-between; align-items: start; }
+  #error[hidden] { display: none; }
+
+  svg { display: block; width: 100%; height: auto; max-height: 68vh; }
+  .link { cursor: pointer; }
+  .link .hit { stroke: transparent; stroke-width: 18; }
+  .link .wire { stroke: var(--live); stroke-width: 2.5; }
+  .link.idle .wire { stroke: var(--line); }
+  .link.broken .wire { stroke: var(--dead); }
+  .link.lossy .wire { stroke: var(--warn); }
+  .link.cut .wire { stroke-dasharray: 3 7; }
+  .link:hover .wire, .link.picked .wire { stroke-width: 5; }
+  .link text { font-size: 12px; fill: var(--text); text-anchor: middle; dominant-baseline: central; paint-order: stroke; stroke: var(--card); stroke-width: 5px; }
+  .node { cursor: pointer; }
+  .node circle { fill: var(--card); stroke: var(--live); stroke-width: 3; }
+  .node.off circle { stroke: var(--dim); stroke-dasharray: 4 4; }
+  .node.joining circle { stroke: var(--warn); }
+  .node.picked circle, .node:hover circle { stroke-width: 6; }
+  .node text { fill: var(--text); text-anchor: middle; }
+  .node .name { font-weight: 600; font-size: 17px; }
+  .node .state { font-size: 12px; fill: var(--dim); }
+  svg [tabindex]:focus-visible { outline: none; }
+  svg .link:focus-visible .wire { stroke: var(--pick); stroke-width: 5; }
+  svg .node:focus-visible circle { stroke: var(--pick); stroke-width: 6; }
+
+  .scroll { overflow-x: auto; }
+  table { border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 4px 10px; text-align: left; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { font-weight: 600; }
+  .live { color: var(--live); } .dead { color: var(--dead); } .left { color: var(--warn); }
+  label { display: grid; grid-template-columns: 5.5em 1fr 4em; gap: 10px; align-items: center; margin-top: 10px; }
+  input[type=range] { width: 100%; accent-color: var(--pick); }
+  #log { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto; }
+  #log li { display: flex; gap: 10px; padding: 2px 0; }
+  #log time { color: var(--dim); font-variant-numeric: tabular-nums; }
+</style>
+
+<header>
+  <h1>YACO lab</h1>
+  <span id="summary" role="status">Connecting…</span>
+  <button id="add">Add node</button>
+  <button id="heal">Repair all links</button>
+</header>
+<div id="error" role="alert" hidden><span></span><button>Dismiss</button></div>
+<main>
+  <section>
+    <svg id="graph" viewBox="0 0 640 520" role="group" aria-label="Nodes and links"></svg>
+    <p class="dim">Click a node or a link. Double-click a link to cut or repair it.
+      Dashed: you cut it. Red: the nodes cannot reach each other over it.</p>
+  </section>
+  <div class="side">
+    <section id="details"></section>
+    <section>
+      <h2>Who sees whom</h2>
+      <div class="scroll"><table id="views"></table></div>
+      <p class="dim" style="margin-top:8px">A row is what one node believes. <b>!</b> means that it cannot reach that node directly.</p>
+    </section>
+    <section>
+      <h2>What happened</h2>
+      <ul id="log"><li class="dim">Nothing yet. Cut a link or stop a node.</li></ul>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+let status = null;      // the latest status of the server
+let picked = null;      // {node: "n1"} or {link: ["n1", "n2"]}
+const busy = new Set(); // actions that the server did not finish yet
+
+// Builds an element. Text always goes in as text, never as HTML.
+function make(tag, attributes = {}, ...children) {
+  const svg = ["g", "line", "circle", "text", "title"].includes(tag);
+  const element = svg ? document.createElementNS("http://www.w3.org/2000/svg", tag) : document.createElement(tag);
+  for (const [name, value] of Object.entries(attributes)) {
+    if (name.startsWith("on")) element.addEventListener(name.slice(2), value);
+    else if (value === true) element.setAttribute(name, "");
+    else if (value !== false && value != null) element.setAttribute(name, value);
+  }
+  element.append(...children);
+  return element;
+}
+
+const node = (id) => status.nodes.find((n) => n.id === id);
+const running = (n) => n.container === "running";
+const loss = (from, to) => status.faults.find((f) => f.from === from && f.to === to)?.loss ?? 0;
+const words = { live: "live", dead: "dead", leaving: "left" };
+
+async function act(action, name = action.action) {
+  const key = name + (action.node ?? "");
+  if (busy.has(key)) return;
+  busy.add(key);
+  render();
+  try {
+    const response = await fetch("/api/actions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(action),
+    });
+    if (!response.ok) showError(await response.text());
+  } catch {
+    showError("The lab server does not answer. Is `yaco-lab ui` still running?");
+  }
+  busy.delete(key);
+  render();
+}
+
+function setLinks(links) {
+  // Show the change at once. The next status of the server confirms it.
+  for (const link of links) {
+    status.faults = status.faults.filter((f) => f.from !== link.from || f.to !== link.to);
+    if (link.loss) status.faults.push(link);
+  }
+  act({ action: "set_links", links }, "links" + JSON.stringify(links));
+}
+const setBoth = (a, b, value) => setLinks([{ from: a, to: b, loss: value }, { from: b, to: a, loss: value }]);
+const isCut = (a, b) => loss(a, b) === 100 || loss(b, a) === 100;
+const toggle = (a, b) => setBoth(a, b, isCut(a, b) ? 0 : 100);
+
+function showError(text) {
+  $("error").hidden = false;
+  $("error").firstElementChild.textContent = text;
+}
+$("error").lastElementChild.onclick = () => { $("error").hidden = true; };
+
+function describeLoss(value) {
+  return value === 100 ? "cut" : value ? value + "% loss" : "";
+}
+
+// Not the "dblclick" event: the first click redraws the link.
+let lastClick = { key: "", at: 0 };
+function clickLink(a, b) {
+  const key = a + b, now = performance.now();
+  if (lastClick.key === key && now - lastClick.at < 400) {
+    lastClick.key = "";
+    toggle(a, b);
+  } else {
+    lastClick = { key, at: now };
+    pick({ link: [a, b] });
+  }
+}
+
+function pick(what) { picked = what; render(); }
+const isPicked = (what) => JSON.stringify(picked) === JSON.stringify(what);
+const onKeys = (run) => (event) => {
+  if (event.key === "Enter" || event.key === " ") { event.preventDefault(); run(); }
+};
+
+function renderGraph() {
+  const graph = $("graph");
+  const focused = document.activeElement?.dataset?.key;
+  const count = status.nodes.length;
+  const radius = count > 14 ? 20 : 34;
+  const place = new Map(status.nodes.map((n, i) => {
+    const angle = (i / count) * 2 * Math.PI - Math.PI / 2;
+    return [n.id, count === 1 ? [320, 260] : [320 + 250 * Math.cos(angle), 260 + 200 * Math.sin(angle)]];
+  }));
+  const links = [];
+  status.nodes.forEach((a, i) => status.nodes.slice(i + 1).forEach((b) => links.push([a, b])));
+
+  graph.replaceChildren(
+    ...links.map(([a, b]) => {
+      const [x1, y1] = place.get(a.id), [x2, y2] = place.get(b.id);
+      const there = loss(a.id, b.id), back = loss(b.id, a.id);
+      const usable = a.mesh_ip && b.mesh_ip && running(a) && running(b);
+      const kind = !usable ? "idle"
+        : !(a.reaches.includes(b.id) && b.reaches.includes(a.id)) ? "broken"
+        : there || back ? "lossy" : "";
+      const what = { link: [a.id, b.id] };
+      const text = there === back ? describeLoss(there)
+        : [there && `${a.id}→${b.id} ${describeLoss(there)}`, back && `${b.id}→${a.id} ${describeLoss(back)}`].filter(Boolean).join(", ");
+      const ends = { x1, y1, x2, y2 };
+      // Not in the middle: there the links of a lab with an even number of nodes cross.
+      const at = 0.42;
+      return make("g", {
+        class: `link ${kind} ${isCut(a.id, b.id) ? "cut" : ""} ${isPicked(what) ? "picked" : ""}`,
+        tabindex: 0, role: "button", "data-key": `${a.id}-${b.id}`,
+        "aria-label": `Link ${a.id} to ${b.id}${text && ": " + text}`,
+        onclick: () => clickLink(a.id, b.id), onkeydown: onKeys(() => pick(what)),
+      },
+        make("line", { class: "hit", ...ends }), make("line", { class: "wire", ...ends }),
+        ...(text ? [make("text", { x: x1 + (x2 - x1) * at, y: y1 + (y2 - y1) * at }, text)] : []));
+    }),
+    ...status.nodes.map((n) => {
+      const [x, y] = place.get(n.id);
+      const joining = running(n) && !n.sees;
+      return make("g", {
+        class: `node ${running(n) ? "" : "off"} ${joining ? "joining" : ""} ${isPicked({ node: n.id }) ? "picked" : ""}`,
+        tabindex: 0, role: "button", "data-key": n.id, "aria-label": `Node ${n.id}: ${joining ? "joining" : n.container}`,
+        onclick: () => pick({ node: n.id }), onkeydown: onKeys(() => pick({ node: n.id })),
+      },
+        make("circle", { cx: x, cy: y, r: radius }),
+        make("text", { class: "name", x, y: y + (count > 14 ? 5 : 1) }, n.id),
+        ...(count > 14 ? [] : [make("text", { class: "state", x, y: y + 17 }, joining ? "joining" : n.container)]));
+    }));
+  if (focused) [...graph.children].find((g) => g.dataset.key === focused)?.focus();
+}
+
+function renderDetails() {
+  const box = $("details");
+  // Do not replace a slider while the user moves it.
+  if (box.contains(document.activeElement) && document.activeElement.type === "range") return;
+  const button = (text, action, enabled = true) => {
+    const waits = busy.has(action.action + (action.node ?? ""));
+    return make("button", { disabled: !enabled || waits, onclick: () => act(action) }, waits ? text + "…" : text);
+  };
+
+  const focused = box.contains(document.activeElement) ? document.activeElement.textContent : null;
+  if (picked?.node && node(picked.node)) {
+    const n = node(picked.node), on = running(n), up = on || n.container === "paused";
+    const others = status.nodes.filter((o) => o.id !== n.id);
+    const links = (value) => others.flatMap((o) => [{ from: n.id, to: o.id, loss: value }, { from: o.id, to: n.id, loss: value }]);
+    const isolated = others.length > 0 && others.every((o) => loss(n.id, o.id) === 100 && loss(o.id, n.id) === 100);
+    box.replaceChildren(
+      make("h2", {}, `Node ${n.id}`),
+      make("p", { class: "dim" }, `${n.container}, public ${n.public_ip}, mesh ${n.mesh_ip ?? "none"}`),
+      make("div", { class: "row" },
+        button(n.container === "paused" ? "Continue" : "Start", { action: "start", node: n.id, new_cluster: false }, !on),
+        button("Stop", { action: "stop", node: n.id }, up),
+        button("Kill", { action: "kill", node: n.id }, on),
+        button("Freeze", { action: "pause", node: n.id }, on)),
+      make("div", { class: "row" },
+        make("button", { disabled: !others.length, onclick: () => setLinks(links(isolated ? 0 : 100)) }, isolated ? "Reconnect to all" : "Cut off from all"),
+        ...(status.nodes.some((o) => running(o) || o.container === "paused") ? []
+          : [button("Start as new cluster", { action: "start", node: n.id, new_cluster: true })])),
+      make("p", { class: "dim", style: "margin-top:10px" }, "Stop leaves the cluster gracefully. Kill is a power cut."));
+  } else if (picked?.link) {
+    const [a, b] = picked.link;
+    const slider = (from, to) => {
+      const value = make("output", {}, loss(from, to) + "%");
+      const input = make("input", {
+        type: "range", min: 0, max: 100, step: 5, value: loss(from, to), "aria-label": `Packet loss from ${from} to ${to}`,
+        oninput: () => { value.textContent = input.value + "%"; },
+        onchange: () => { const loss = Number(input.value); input.blur(); setLinks([{ from, to, loss }]); },
+      });
+      return make("label", {}, `${from} → ${to}`, input, value);
+    };
+    box.replaceChildren(
+      make("h2", {}, `Link ${a} – ${b}`),
+      make("div", { class: "row" }, make("button", { onclick: () => toggle(a, b) }, isCut(a, b) ? "Repair link" : "Cut link")),
+      make("p", { class: "dim", style: "margin-top:12px" }, "Lost packets in each direction. 100% is a cut."),
+      slider(a, b), slider(b, a));
+  } else {
+    box.replaceChildren(make("h2", {}, "Nothing selected"), make("p", { class: "dim" }, "Click a node to stop or start it, or a link to cut it."));
+  }
+  if (focused) [...box.querySelectorAll("button")].find((b) => b.textContent === focused)?.focus();
+}
+
+function renderViews() {
+  const cell = (n, other) => {
+    if (n.id === other.id) return make("td", { class: "dim" }, "·");
+    if (!n.sees) return make("td", { class: "dim" }, "–");
+    const seen = words[n.sees[other.id]];
+    const mark = running(other) && !n.reaches.includes(other.id) ? "!" : "";
+    return make("td", { class: seen ?? "dim" }, (seen ?? "?") + mark);
+  };
+  $("views").replaceChildren(
+    make("tr", {}, make("td"), ...status.nodes.map((n) => make("th", { scope: "col" }, n.id))),
+    ...status.nodes.map((n) => make("tr", {}, make("th", { scope: "row" }, n.id), ...status.nodes.map((o) => cell(n, o)))));
+}
+
+// A redraw between press and release would remove the pressed element, and the click with it.
+let pressed = false;
+addEventListener("pointerdown", () => { pressed = true; });
+for (const type of ["pointerup", "pointercancel"]) {
+  addEventListener(type, () => { pressed = false; setTimeout(render); });
+}
+
+function render() {
+  if (!status || pressed) return;
+  renderGraph();
+  renderDetails();
+  renderViews();
+  const up = status.nodes.filter(running);
+  const agree = up.every((n) => n.sees && status.nodes.every((o) => (n.sees[o.id] === "live") === running(o)));
+  $("summary").textContent = `${up.length} of ${status.nodes.length} nodes run. ` +
+    (up.length ? (agree ? "All of them see the real state." : "Some do not see the real state.") : "");
+  $("add").disabled = busy.has("add");
+  $("add").textContent = busy.has("add") ? "Adding…" : "Add node";
+  $("heal").disabled = !status.faults.length;
+}
+
+function log(text) {
+  const list = $("log");
+  list.querySelector(".dim:only-child")?.remove();
+  list.prepend(make("li", {}, make("time", {}, new Date().toLocaleTimeString()), make("span", {}, text)));
+  while (list.children.length > 200) list.lastChild.remove();
+}
+
+// Logs what changed between two statuses: first what was done, then what the nodes noticed.
+let last = null;
+function logChanges(next) {
+  const old = last;
+  last = structuredClone(next);
+  if (!old) return;
+  const key = (f) => `${f.from} → ${f.to}: ${describeLoss(f.loss)}`;
+  const before = new Set(old.faults.map(key)), after = new Set(next.faults.map(key));
+  const lossIn = (s, f) => s.faults.find((o) => o.from === f.from && o.to === f.to);
+  for (const text of after) if (!before.has(text)) log(`Link ${text}`);
+  for (const f of old.faults) if (!lossIn(next, f)) log(`Link ${f.from} → ${f.to}: repaired`);
+  for (const n of next.nodes) {
+    const was = old.nodes.find((o) => o.id === n.id);
+    if (!was) { log(`${n.id} was added`); continue; }
+    if (was.container !== n.container) log(`${n.id}: ${n.container}`);
+    if (!n.sees || !was.sees) {
+      if (n.sees) log(`${n.id} joined`);
+      continue;
+    }
+    for (const [other, liveness] of Object.entries(n.sees)) {
+      if (other !== n.id && was.sees[other] !== liveness) log(`${n.id} sees ${other} as ${words[liveness]}`);
+    }
+  }
+}
+
+$("add").onclick = () => act({ action: "add" });
+$("heal").onclick = () => { status.faults = []; act({ action: "heal_all" }); };
+
+const events = new EventSource("/api/events");
+events.onmessage = ({ data }) => {
+  const message = JSON.parse(data);
+  if (message.type === "error") { $("summary").textContent = message.message; return; }
+  logChanges(message);
+  status = message;
+  render();
+};
+events.onerror = () => { $("summary").textContent = "No connection to the lab server. Trying again…"; };
+</script>
+</html>

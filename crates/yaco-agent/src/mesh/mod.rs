@@ -31,11 +31,10 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::str::FromStr;
 use std::time::Duration;
 
-use anyhow::Context;
+use defguard_wireguard_rs::InterfaceConfiguration;
 use defguard_wireguard_rs::key::Key;
 use defguard_wireguard_rs::net::IpAddrMask;
 use defguard_wireguard_rs::peer::Peer;
-use defguard_wireguard_rs::{InterfaceConfiguration, Kernel, WGApi, WireguardInterfaceApi};
 use ipnet::Ipv4Net;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -44,6 +43,7 @@ use tokio::sync::{mpsc, watch};
 use crate::config::Config;
 use crate::facts::MeshFacts;
 use crate::view::{ClusterView, Liveness};
+use crate::wg::Interface;
 
 /// One node of the mesh, as the WireGuard peer list needs it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,8 +209,7 @@ fn get_gossip_changes(old: &[MeshPeer], new: &[MeshPeer]) -> PeersDiff {
 
 /// The mesh interface of this node.
 pub struct Mesh {
-    api: WGApi<Kernel>,
-    interface: String,
+    interface: Interface,
     psk: Key,
     peers: Vec<MeshPeer>,
 }
@@ -224,16 +223,12 @@ impl Mesh {
         psk: &Key,
         mesh_ip: Ipv4Addr,
     ) -> anyhow::Result<Mesh> {
-        let interface = config.node.mesh_interface.clone();
-        let mut api = WGApi::<Kernel>::new(interface.clone())?;
-
         // An interface left behind by a crashed agent is not a problem:
-        // `create_interface` reuses an existing interface,
-        // and `configure_interface` replaces its addresses, key and peers.
-        api.create_interface()
-            .with_context(|| format!("cannot create interface {interface}"))?;
-        api.configure_interface(&InterfaceConfiguration {
-            name: interface.clone(),
+        // `create` reuses an existing interface,
+        // and `configure` replaces its addresses, key and peers.
+        let mut interface = Interface::create(&config.node.mesh_interface, config.node.wireguard)?;
+        interface.configure(&InterfaceConfiguration {
+            name: config.node.mesh_interface.clone(),
             prvkey: private_key.to_string(),
             // The subnet prefix makes the kernel route the whole subnet into the interface.
             addresses: vec![IpAddrMask::new(
@@ -244,11 +239,9 @@ impl Mesh {
             peers: Vec::new(),
             mtu: Some(config.tuning.mtu),
             fwmark: None,
-        })
-        .with_context(|| format!("cannot configure interface {interface}"))?;
+        })?;
 
         Ok(Mesh {
-            api,
             interface,
             psk: psk.clone(),
             peers: Vec::new(),
@@ -283,13 +276,12 @@ impl Mesh {
         Ok(())
     }
 
-    fn configure_peer(&self, peer: &MeshPeer) -> anyhow::Result<()> {
+    fn configure_peer(&mut self, peer: &MeshPeer) -> anyhow::Result<()> {
         let mut wg_peer = Peer::new(peer.public_key.clone());
         wg_peer.preshared_key = Some(self.psk.clone());
         wg_peer.endpoint = Some(peer.endpoint);
         wg_peer.allowed_ips = vec![IpAddrMask::host(IpAddr::V4(peer.mesh_ip))];
-        self.api.configure_peer(&wg_peer)?;
-        Ok(())
+        self.interface.configure_peer(&wg_peer)
     }
 
     /// Removes `peer` if it is configured with the same key.
@@ -298,7 +290,7 @@ impl Mesh {
         if !self.peers.iter().any(|p| p.public_key == peer.public_key) {
             return;
         }
-        match self.api.remove_peer(&peer.public_key) {
+        match self.interface.remove_peer(&peer.public_key) {
             Ok(()) => {
                 tracing::info!(node_id = %peer.node_id, public_key = %peer.public_key, "removed mesh peer")
             }
@@ -309,18 +301,9 @@ impl Mesh {
         self.peers.retain(|p| p.public_key != peer.public_key);
     }
 
-    /// Removes the mesh interface.
-    ///
-    /// Only logs a failure: the agent stops anyway,
-    /// and the next start reuses a leftover interface.
-    /// Known failure: `remove_interface` also clears DNS settings of the interface,
-    /// and fails on hosts with neither systemd-resolved nor resolvconf.
-    /// Then the kernel interface stays.
+    /// Removes the mesh interface. A failure is only logged.
     pub fn remove(self) {
-        match self.api.remove_interface() {
-            Ok(()) => tracing::info!("removed interface {}", self.interface),
-            Err(err) => tracing::warn!("cannot remove interface {}: {err}", self.interface),
-        }
+        self.interface.remove();
     }
 }
 

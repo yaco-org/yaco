@@ -18,6 +18,10 @@ seeds = []
 mesh_port = 7281
 # UDP port of the bootstrap WireGuard interface. Open it on the public interface.
 boot_port = 7282
+# WireGuard implementation: "kernel", "userspace",
+# or "auto" (kernel, and userspace if the kernel has no WireGuard).
+# Nodes can have different values.
+wireguard = "auto"
 # Interface names, at most 15 characters.
 mesh_interface = "yaco-mesh"
 boot_interface = "yaco-boot"
